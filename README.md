@@ -10,8 +10,11 @@ The project is built as a **progressive series of notebooks**, each one adding a
 
 ```
 YTubeTalk/
-├── 01_rag_baseline.ipynb          # v0.1 — Naive end-to-end RAG (FAISS k=3)
-├── 02_rag_smart_chunking.ipynb    # v0.2 — Timestamped chunking + Hybrid retrieval + Reranking
+├── notebooks/
+│   ├── 01_rag_baseline.ipynb          # v0.1 — Naive end-to-end RAG (FAISS k=3)
+│   └── 02_rag_smart_chunking.ipynb    # v0.2 — Timestamped chunking + Hybrid retrieval + Reranking
+├── .gitignore
+├── requirements.txt
 └── README.md
 ```
 
@@ -21,7 +24,7 @@ Each notebook is **self-contained** — you can run it top-to-bottom without nee
 
 ## Notebook Series
 
-### 📓 `01_rag_baseline.ipynb` — v0.1 Baseline
+### 📓 `notebooks/01_rag_baseline.ipynb` — v0.1 Baseline
 
 The simplest possible end-to-end RAG pipeline. Establishes the core loop: **ingest → chunk → embed → retrieve → generate**.
 
@@ -35,7 +38,7 @@ The simplest possible end-to-end RAG pipeline. Establishes the core loop: **inge
 
 ---
 
-### 📓 `02_rag_smart_chunking.ipynb` — v0.2 Smart Chunking + Hybrid Retrieval + Reranking
+### 📓 `notebooks/02_rag_smart_chunking.ipynb` — v0.2 Smart Chunking + Hybrid Retrieval + Reranking
 
 A ground-up rework of the retrieval layer, driven by real failures observed in v0.1 (mistranscribed names, missed exact matches, redundant chunks).
 
@@ -86,10 +89,7 @@ cd YTubeTalk
 ### 2. Install dependencies
 
 ```bash
-pip install youtube-transcript-api \
-            langchain-core langchain-community langchain-text-splitters \
-            langchain-huggingface langchain-google-genai \
-            sentence-transformers faiss-cpu rank_bm25
+pip install -r requirements.txt
 ```
 
 > 💡 **Tip:** Use a virtual environment (`.venv`) to keep dependencies isolated.
@@ -104,7 +104,7 @@ Get a key from [Google AI Studio](https://aistudio.google.com/app/apikey).
 
 ### 4. Run a notebook
 
-Open either notebook in Jupyter, set a target `video_id` (or paste any YouTube URL), and run the cells sequentially.
+Open either notebook in `notebooks/` in Jupyter, set a target `video_id` (or paste any YouTube URL), and run the cells sequentially.
 
 ```python
 url = "https://www.youtube.com/watch?v=<ANY_VIDEO_ID>"
