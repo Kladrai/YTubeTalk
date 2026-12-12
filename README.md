@@ -1,8 +1,8 @@
 # YTubeTalk
 
-YTubeTalk is a Retrieval-Augmented Generation (RAG) prototype that lets you have a natural conversation about **any YouTube video** and get grounded answers strictly from its transcript — with clickable timestamp citations pointing back to the exact moment in the video.
+YTubeTalk is a Retrieval-Augmented Generation (RAG) prototype that lets you have a natural conversation about **any YouTube video** and get grounded answers strictly from its transcript — with **verifiable, structured timestamp citations** pointing back to the exact moment in the video.
 
-The project is built as a **progressive series of notebooks**, each one adding a layer of RAG sophistication on top of the last. The goal is to document the journey from a naive baseline to an industry-standard conversational retrieval pipeline, so anyone can follow along and understand *why* each upgrade matters.
+The project is built as a **progressive series of notebooks**, each one adding a layer of RAG sophistication on top of the last. The goal is to document the journey from a naive baseline to a production-style conversational retrieval pipeline, so anyone can follow along and understand *why* each upgrade matters.
 
 ---
 
@@ -13,7 +13,8 @@ YTubeTalk/
 ├── notebooks/
 │   ├── 01_rag_baseline.ipynb          # v0.1 — Naive end-to-end RAG (FAISS k=3)
 │   ├── 02_rag_smart_chunking.ipynb    # v0.2 — Timestamped chunking + Hybrid retrieval + Reranking
-│   └── 03_conversational_rag.ipynb    # v0.3 — History-aware query rewriting + multi-turn chat
+│   ├── 03_conversational_rag.ipynb    # v0.3 — History-aware query rewriting + multi-turn chat
+│   └── 04_guardrails.ipynb            # v0.4 — Relevance guardrail + structured citations + summaries
 ├── .gitignore
 ├── requirements.txt
 └── README.md
@@ -77,16 +78,56 @@ Turns the stateless pipeline into a **multi-turn chatbot** that remembers previo
 
 **Full observability:** the pipeline is assembled with `RunnablePassthrough.assign(...)` chaining, so every call returns a dict containing `standalone_query`, `retrieved_docs`, and `answer` — making debugging, UI source-card rendering, and RAGAS evaluation much easier.
 
-**Verified behaviors (from the notebook test cells):**
-
-| Test | Expected behavior |
-|---|---|
-| First turn (empty history) | Rewrite is skipped; raw question goes straight to retrieval |
-| Pronoun-heavy follow-up | Rewriter produces a standalone query; retrieval finds the right chunk |
-| Follow-up requiring an earlier detail | Rewriter resolves the reference; concise cited answer |
-| Out-of-scope question | Chain abstains cleanly: *"the retrieved transcript does not contain…"* |
-
 **What it teaches:** how production conversational RAG systems add memory — by rewriting queries, not by stuffing history into retrieval — and how to build a chain that is fully inspectable at every step.
+
+---
+
+### 📓 `notebooks/04_guardrails.ipynb` — v0.4 Relevance Guardrail + Structured Citations + Whole-Video Summaries
+
+Takes the conversational pipeline and adds the three missing pieces that make it **production-trustworthy**: a relevance guardrail, structured citations, and a summary route.
+
+**1. Relevance guardrail (abstain without an LLM call)**
+
+`HybridRerankRetriever` gains a `min_rerank_score` field (default `0.0`, tunable, or `None` to disable). After cross-encoder scoring, any chunk below the threshold is **filtered out**. If **no chunks survive**, the pipeline abstains **before calling the LLM** — no wasted tokens, no hallucinated answer.
+
+**2. Structured citations via Pydantic**
+
+The LLM no longer returns free-text timestamps. It returns a structured `VideoAnswer`:
+
+```python
+class VideoAnswer(BaseModel):
+    answer: str
+    citation_ids: List[str]   # e.g. ["S1", "S4"]
+    abstained: bool
+```
+
+Excerpts are labeled `[S1]`, `[S2]`, … before being sent to the LLM. A `citation_map` (label → `Document`) is built at query time. The LLM **picks labels**; the code **renders timestamps and URLs** from your own chunk metadata — so citations are always accurate and never hallucinated.
+
+**3. Defense-in-depth abstention**
+
+The system enforces a hard policy in code, not just in the prompt:
+- If the LLM says it didn't abstain but cites **zero valid IDs** → the answer is overridden to an abstention.
+- If the LLM abstains → any stray citation IDs are cleared.
+- Hallucinated labels (e.g. `S99`) are dropped by a `valid_ids` filter before rendering.
+
+**4. Whole-video summaries**
+
+A regex-based `is_global_summary_question()` detector routes *"Summarize this video"* to a **timeline sampling** path instead of semantic retrieval. `select_timeline_samples()` picks ~8 chunks evenly spaced across the full transcript (`chunk_index` positions), so the summary covers beginning, middle, and end — with the prompt instructed to say it's a representative sample, not a full review.
+
+**5. Explicit routing + full audit trail**
+
+Every `ask_video()` call returns a dict with `route` (which path was taken), `standalone_query`, `answer`, `citations`, and `abstained` — ideal for debugging, evaluation, and UI rendering. A `reset_chat()` helper clears conversation history between runs.
+
+**Verified behaviors (from the notebook smoke tests):**
+
+| Question | Route | Behavior |
+|---|---|---|
+| *"Summarize this video"* | Timeline sampling | Synthesizes ~8 evenly spaced excerpts in order |
+| *"Who is Hunk and how did he survive?"* | Hybrid retrieval + guardrail | Grounded answer with structured `S*` citations |
+| *"What was the sample they were trying to steal?"* | Hybrid retrieval + guardrail | Rewriter resolves the pronoun; concise cited answer |
+| *"What is the Riemann hypothesis?"* | Hybrid retrieval + guardrail | Guardrail returns nothing → **abstains without an LLM call** |
+
+**What it teaches:** how to make RAG citations *verifiable* (let the LLM pick, let the code render), how to enforce abstention structurally instead of hoping the prompt works, and how to handle "global" questions that semantic retrieval fundamentally can't serve.
 
 ---
 
@@ -101,8 +142,9 @@ Turns the stateless pipeline into a **multi-turn chatbot** that remembers previo
 | **Dense vector store** | `FAISS` (`faiss-cpu`) with MMR search |
 | **Sparse retrieval** | `BM25Retriever` (`rank_bm25`) |
 | **Reranker** | `sentence-transformers` CrossEncoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`) |
-| **LLM** | Google Gemini (`gemini-2.5-flash` via `langchain-google-genai`) |
-| **Output parsing** | LangChain `StrOutputParser` |
+| **LLM** | Google Gemini (`gemini-3.5-flash-lite` via `langchain-google-genai`) |
+| **Structured output** | Pydantic `BaseModel` + `llm.with_structured_output(...)` |
+| **Output parsing** | LangChain `StrOutputParser` (for the query rewriter) |
 | **Conversation primitives** | `RunnableBranch`, `RunnableLambda`, `RunnablePassthrough.assign`, `MessagesPlaceholder` |
 
 ---
@@ -126,11 +168,13 @@ pip install -r requirements.txt
 
 ### 3. Set your Google API key
 
-```bash
-export GOOGLE_API_KEY="your_api_key_here"
+Create a `.env` file in the repo root:
+
+```
+GOOGLE_API_KEY=your_api_key_here
 ```
 
-Get a key from [Google AI Studio](https://aistudio.google.com/app/apikey).
+Get a key from [Google AI Studio](https://aistudio.google.com/app/apikey). (The notebooks call `load_dotenv()`.)
 
 ### 4. Run a notebook
 
@@ -141,11 +185,14 @@ url = "https://www.youtube.com/watch?v=<ANY_VIDEO_ID>"
 video_id, segments = fetch_transcript_segments(url)
 ```
 
-For the conversational notebook, use the `ask_video()` helper to chat across turns:
+For the conversational and guardrail notebooks, use the `ask_video()` helper:
 
 ```python
-ask_video("<first question about the video>")
-ask_video("<pronoun-heavy follow-up>")
+reset_chat()
+
+ask_video("Summarize this video.")
+ask_video("Who is the main character and what happened to them?")
+ask_video("What is the Riemann hypothesis?")   # out-of-scope → abstains
 ```
 
 ---
@@ -153,12 +200,15 @@ ask_video("<pronoun-heavy follow-up>")
 ## Design Principles
 
 - **Grounded, not generative** — the LLM answers *only* from retrieved transcript context, never from its own knowledge.
-- **Self-citing chunks** — timestamps are embedded *inside* the chunk text (`[MM:SS]`) so the model can quote them in answers, not just metadata.
+- **Let the LLM pick, let the code render** — the LLM selects excerpt IDs (`S1`, `S2`, …); the code maps those IDs to timestamps and URLs from trusted metadata. Citations can't be hallucinated.
+- **Abstain structurally, not just by prompt** — an empty retrieval or a citation-less answer is overridden to an abstention in code, not left to the model's goodwill.
+- **Self-citing chunks** — timestamps are embedded *inside* the chunk text (`[MM:SS]`) so the model can quote them in prose, not just metadata.
 - **Whole-segment chunking** — never split a caption mid-sentence; overlap is quantized to segment boundaries.
 - **Two-stage retrieval** — broad recall (hybrid) first, high precision (cross-encoder) second.
 - **Rewrite, don't stuff** — conversational memory lives in a query rewriter, not in the retriever input.
-- **Local-first** — embeddings and reranker run locally on CPU; only the generation and rewrite steps call a cloud LLM.
-- **Observable by construction** — `.assign(...)` chaining returns every intermediate artifact (`standalone_query`, `retrieved_docs`, `answer`) for debugging and UI rendering.
+- **Route explicitly** — summary questions take a different path than factual questions; the `route` field makes this visible.
+- **Local-first** — embeddings and reranker run locally on CPU; only generation, rewriting, and structured-output calls hit the cloud LLM.
+- **Observable by construction** — every call returns `standalone_query`, `retrieved_docs`, `route`, `citations`, and `abstained` for debugging and UI rendering.
 
 ---
 
@@ -167,26 +217,21 @@ ask_video("<pronoun-heavy follow-up>")
 - [x] **v0.1** — Baseline end-to-end RAG: ingestion → naive chunking → FAISS → Gemini
 - [x] **v0.2** — Timestamp-aware smart chunking + Hybrid (BM25 + FAISS MMR) + Cross-Encoder reranking
 - [x] **v0.3** — Conversational query rewriting + sliding-window chat memory + multi-turn grounded answers
-- [ ] **v0.4** — Relevance guardrail + structured citations + handling "global/summary" questions (*"Summarize this video"*)
-- [ ] **v0.5** — Automated evaluation benchmark (v0.1 vs. v0.2 vs. v0.3) with real metrics for this README
+- [x] **v0.4** — Relevance guardrail + structured `S*` citations + whole-video summary route + code-enforced abstention
+- [ ] **v0.5** — Automated evaluation benchmark (v0.1 → v0.4) with real metrics for this README
 - [ ] **v0.6** — Refactor notebook pipeline into a modular Python package (`ytubetalk/`)
-- [ ] **v0.7** — Interactive UI (Streamlit web app and/or Chrome extension) with clickable "Jump to 01:22:01" source chips
+- [ ] **v0.7** — Interactive UI (Streamlit web app and/or Chrome extension) with clickable "Jump to 01:22:01" citation cards
 - [ ] **v0.8** — Retrieval quality evaluation with a labeled query set; benchmark alternative rerankers (`BAAI/bge-reranker-base`, `FlashrankRerank`)
 
 ---
 
 ## Known Limitations
 
-- **Reranker scores are not calibrated confidence.** The `rerank_score` is useful for ranking and debugging, but it is **not** a universal cutoff — different queries and models produce different score distributions. A proper relevance guardrail is planned for v0.4.
-- **Answer verbosity on multi-part questions.** The model sometimes volunteers related details that aren't strictly required. Prompt tightening and structured citations are planned for v0.4.
-- **Citations assume retrieved-context grounding.** The QA prompt asks the model to cite timestamps, but the model could in principle cite a timestamp that wasn't in the retrieved excerpts. Verifying citations against `retrieved_docs` metadata is planned for v0.4.
-- **First-turn-only guardrails.** The query rewriter and memory window are designed for conversational use; single-shot, non-conversational calls still work but skip the rewrite optimization path.
-
----
-
-## Contributing
-
-This is a learning-oriented prototype, but issues, suggestions, and pull requests are welcome. If you're following along with the notebooks, feel free to open an issue describing what worked (or didn't) on your setup.
+- **`min_rerank_score` is not a universal threshold.** Cross-encoder scores are **not calibrated confidence**. `0.0` is a starting point, not a truth. Different queries and models produce different score distributions. Tune it against your own relevant/irrelevant question set, or set it to `None` to disable the guardrail. A proper calibrated guardrail is planned for a future phase.
+- **Answer verbosity on multi-part questions.** The model sometimes volunteers related details that aren't strictly required by the question. Prompt tightening is ongoing.
+- **Summary route is a representative sample.** Timeline sampling covers ~8 chunks across the video, not every chunk. The prompt instructs the model to say so, but a long video's summary is inherently lossy. A map-reduce summarization strategy over all chunks is a possible future upgrade.
+- **Regex-based summary detection is heuristic.** `is_global_summary_question()` matches a known set of phrasings; unusual summary requests (e.g., *"give me the gist"*) may slip through to semantic retrieval. The pattern list is easy to extend.
+- **Single-video scope.** Each notebook indexes one video at a time. Multi-video retrieval (and per-video citation disambiguation) is out of scope for the prototype.
 
 ---
 
@@ -197,3 +242,4 @@ Built on the shoulders of:
 - [youtube-transcript-api](https://github.com/jdepoix/youtube-transcript-api) for reliable transcript access
 - [sentence-transformers](https://github.com/UKPLab/sentence-transformers) for local embeddings and cross-encoders
 - [FAISS](https://github.com/facebookresearch/faiss) for fast dense similarity search
+- [Pydantic](https://github.com/pydantic/pydantic) for structured output schemas
