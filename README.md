@@ -117,7 +117,7 @@ Every `ask_video()` call returns a dict with `route` (which path was taken), `st
 | Question | Route | Behavior |
 |---|---|---|
 | "Summarize this video" | Timeline sampling | Synthesizes ~8 evenly spaced excerpts in order |
-| "Who is Hunk and how did he survive?" | Hybrid retrieval + guardrail | Grounded answer with structured S* citations |
+| "Who is the main character and how did they survive?" | Hybrid retrieval + guardrail | Grounded answer with structured S* citations |
 | "What was the sample they were trying to steal?" | Hybrid retrieval + guardrail | Rewriter resolves the pronoun; concise cited answer |
 | "What is the Riemann hypothesis?" | Hybrid retrieval + guardrail | Guardrail returns nothing → abstains without an LLM call |
 
